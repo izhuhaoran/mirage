@@ -35,11 +35,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--use-mirage", action="store_true", help="Use Mirage kernels")
     parser.add_argument("--max-num-batched-tokens", default=16, type=int, help="Max number of tokens in a batch")
-    parser.add_argument("--max-num-batched-requests", default=4, type=int, help="Max number of requests in a batch")
+    parser.add_argument("--max-num-batched-requests", default=16, type=int, help="Max number of requests in a batch")
     parser.add_argument("--page-size", default=4096, type=int, help="Page size")
     parser.add_argument("--max-num-pages", default=16, type=int, help="Max num pages")
     parser.add_argument("--output-dir", help="Output files directory")
     parser.add_argument("--trace-name", default="", help="Perfetto trace output name")
+    parser.add_argument("--disable-chat-template", action="store_true", help="Disable chat template")
     parser.add_argument(
         "--profiling", action="store_true", help="Use Profiler to generate trace"
     )
@@ -58,7 +59,7 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--max-seq-length",
-        default=512,
+        default=32,
         type=int,
         help="Max sequence length for lookahead spec decode",
     )
@@ -71,7 +72,7 @@ if __name__ == "__main__":
 
     parser.add_argument("--model-path", type=str, default=None, help="Path to a local model (necessary for multi-GPU demo)")
     parser.add_argument(
-        "--model", type=str, default='Qwen/Qwen3-8B', help="Model path on hugging face"
+        "--model", type=str, default='/mnt/data/nas/zhr/models/Qwen3-8B', help="Model path on hugging face"
     )
     args = parser.parse_args()
     try:
@@ -117,7 +118,8 @@ if __name__ == "__main__":
     # get all model weight tensors
     tokens = torch.full((total_num_requests, args.max_seq_length), 0, dtype=torch.long, device="cuda")
 
-    prompt = "Give me a short introduction to large language model."
+    # prompt = "Give me a short introduction to large language model."
+    prompt = "hello"
     # This prompt is copied from https://github.com/apoorvumang/prompt-lookup-decoding/blob/main/demo-pld.ipynb
     code_text = """import numpy as np
                 import matplotlib.pyplot as plt
@@ -135,23 +137,27 @@ if __name__ == "__main__":
                 plt.text(average_throughput*0.9, max(plt.ylim())*0.9, f'Average: {average_throughput:.2f}', color = 'red')
                 plt.show()
                 """
-    #question = "Can you please change x axis to start from 0"
-    #prompt = code_text + "\n" + question
-    messages = [
-        {
-            "role": "system",
-            "content": "You are Qwen, created by Alibaba Cloud. You are a helpful assistant.",
-        },
-        {"role": "user", "content": prompt},
-    ]
-    text = tokenizer.apply_chat_template(
-        messages, tokenize=False, add_generation_prompt=True
-    )
-    model_inputs = tokenizer([text], return_tensors="pt").to(model.device)
+    # question = "Can you please change x axis to start from 0"
+    # prompt = code_text + "\n" + question
+    if not args.disable_chat_template:
+        messages = [
+            {
+                "role": "system",
+                "content": "You are Qwen, created by Alibaba Cloud. You are a helpful assistant.",
+            },
+            {"role": "user", "content": prompt},
+        ]
+        text = tokenizer.apply_chat_template(
+            messages, tokenize=False, add_generation_prompt=True
+        )
+        model_inputs = tokenizer([text], return_tensors="pt").to(model.device)
+    else:
+        model_inputs = tokenizer([prompt], return_tensors="pt").to(model.device)
     for r in range(total_num_requests):
         for i in range(model_inputs.input_ids.shape[-1]):
             tokens[r, i] = model_inputs.input_ids[0, i]
     prompt_lengths = torch.full((total_num_requests,), model_inputs.input_ids.shape[-1], dtype=torch.int, device="cuda")
+    print("prompt length:", prompt_lengths)
     positions = torch.arange(32768).unsqueeze(0).to(model.device)
     position_embeddings = model.model.rotary_emb(positions)
 
@@ -693,9 +699,9 @@ if __name__ == "__main__":
             response = tokenizer.decode(generated_ids, skip_special_tokens=True)
             print(response)
 
-        print("Prompt length {}, generate length {}, per-token latency (both prefill and decode): {} ms".format(
-              prompt_lengths[0], step[0] + 1 - prompt_lengths[0], run_time / (step[0] + 1)
+            print("Prompt length {}, generate length {}, per-token latency (both prefill and decode): {} ms".format(
+                    prompt_lengths[r], step[r] + 1 - prompt_lengths[r], run_time / (step[r] + 1)
+                )
             )
-        )
     if world_size > 1:
         dist.destroy_process_group()
